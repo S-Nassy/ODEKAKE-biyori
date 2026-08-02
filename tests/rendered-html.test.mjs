@@ -49,6 +49,11 @@ test("keeps editing, persistence, and map integration in the app", async () => {
   assert.match(page, /localStorage\.getItem\("odekake-biyori-summer-album-v3"\)/);
   assert.match(page, /localStorage\.setItem\("odekake-biyori-summer-album-v3"/);
   assert.match(page, /function saveSpot\(form: FormData\)/);
+  assert.match(page, /function saveEditedPhoto\(\)/);
+  assert.match(page, /function addRelatedLink\(\)/);
+  assert.match(page, /odekake-cover-photos-v1/);
+  assert.match(page, /端末から選択/);
+  assert.match(page, /関連記事・ショップ情報/);
   assert.match(page, /function reorder\(targetId: number\)/);
   assert.match(page, /setSpots\(spots\.filter/);
   assert.match(page, /leaflet@1\.9\.4/);

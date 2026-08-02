@@ -25,7 +25,20 @@ type Spot = {
   station?: string;
   walk?: string;
   transfer?: string;
+  relatedLinks?: RelatedLink[];
 };
+
+type RelatedLink = {
+  id: number;
+  title: string;
+  url: string;
+  type: "記事" | "ショップ" | "予約" | "SNS";
+};
+
+type PhotoTarget =
+  | { kind: "hero"; label: string }
+  | { kind: "day"; dayIndex: number; label: string }
+  | { kind: "spot"; spotId: number; label: string };
 
 const tripTitle = "ジブリも海水浴も神様も！子どもに戻る夏！";
 const tripSubtitle = "一緒にワクワクしようね♪仲良く盛り上がる二人の夏休み";
@@ -67,6 +80,7 @@ const initialSpots: Spot[] = [
 ];
 
 const initialNotebook = createInitialNotebook(tripTitle, photos);
+const initialCoverPhotos = { hero: photos.hero, days: [photos.ghibli, photos.beach, photos.shrine] };
 
 export default function Home() {
   const [day, setDay] = useState(0);
@@ -80,6 +94,11 @@ export default function Home() {
   const [notebookTab, setNotebookTab] = useState<NotebookTab>("basics");
   const [notebookLoaded, setNotebookLoaded] = useState(false);
   const [snsText, setSnsText] = useState("");
+  const [coverPhotos, setCoverPhotos] = useState(initialCoverPhotos);
+  const [coverPhotosLoaded, setCoverPhotosLoaded] = useState(false);
+  const [photoTarget, setPhotoTarget] = useState<PhotoTarget | null>(null);
+  const [photoDraft, setPhotoDraft] = useState("");
+  const [editingLinks, setEditingLinks] = useState<RelatedLink[]>([]);
   const dragId = useRef<number | null>(null);
 
   useEffect(() => {
@@ -114,6 +133,19 @@ export default function Home() {
   useEffect(() => {
     if (notebookLoaded) localStorage.setItem("odekake-personal-notebook-v1", JSON.stringify(notebook));
   }, [notebook, notebookLoaded]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("odekake-cover-photos-v1");
+      if (saved) setCoverPhotos(JSON.parse(saved));
+    } finally {
+      setCoverPhotosLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (coverPhotosLoaded) localStorage.setItem("odekake-cover-photos-v1", JSON.stringify(coverPhotos));
+  }, [coverPhotos, coverPhotosLoaded]);
 
   const current = useMemo(() => spots.filter((spot) => spot.day === day), [spots, day]);
 
@@ -175,6 +207,70 @@ export default function Home() {
     setTimeout(() => setNotice(""), 2200);
   }
 
+  function openPhotoEditor(target: PhotoTarget, currentPhoto: string) {
+    setPhotoTarget(target);
+    setPhotoDraft(currentPhoto);
+  }
+
+  function closePhotoEditor() {
+    setPhotoTarget(null);
+    setPhotoDraft("");
+  }
+
+  function loadPhotoFromDevice(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      showNotice("画像ファイルを選んでください");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const source = new Image();
+      source.onload = () => {
+        const maxSize = 1200;
+        const scale = Math.min(1, maxSize / Math.max(source.width, source.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(source.width * scale);
+        canvas.height = Math.round(source.height * scale);
+        canvas.getContext("2d")?.drawImage(source, 0, 0, canvas.width, canvas.height);
+        setPhotoDraft(canvas.toDataURL("image/jpeg", 0.78));
+      };
+      source.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function saveEditedPhoto() {
+    if (!photoTarget || !photoDraft.trim()) {
+      showNotice("写真URLを入力するか、端末から写真を選んでください");
+      return;
+    }
+    if (photoTarget.kind === "hero") {
+      setCoverPhotos((currentPhotos) => ({ ...currentPhotos, hero: photoDraft }));
+    } else if (photoTarget.kind === "day") {
+      setCoverPhotos((currentPhotos) => ({
+        ...currentPhotos,
+        days: currentPhotos.days.map((photo, index) => index === photoTarget.dayIndex ? photoDraft : photo),
+      }));
+    } else {
+      setSpots((all) => all.map((spot) => spot.id === photoTarget.spotId ? { ...spot, image: photoDraft } : spot));
+      setSelected((spot) => spot?.id === photoTarget.spotId ? { ...spot, image: photoDraft } : spot);
+    }
+    closePhotoEditor();
+    showNotice("写真を保存しました");
+  }
+
+  function beginSpotEdit(spot: Spot) {
+    setEditing(spot);
+    setEditingLinks(spot.relatedLinks ?? []);
+  }
+
+  function addRelatedLink() {
+    setEditingLinks((links) => [...links, { id: Date.now(), title: "", url: "", type: "記事" }]);
+  }
+
   function showCurrentLocation() {
     if (!navigator.geolocation) {
       showNotice("現在地を取得できない端末です");
@@ -207,6 +303,7 @@ export default function Home() {
       station: String(form.get("station") || ""),
       walk: String(form.get("walk") || ""),
       transfer: String(form.get("transfer") || ""),
+      relatedLinks: editingLinks.filter((link) => link.title.trim() && link.url.trim()),
       category: String(form.get("category") || "SPOT"),
       image: String(form.get("image") || photos.street),
       mapUrl: String(form.get("mapUrl") || `https://maps.google.com/?q=${encodeURIComponent(name)}`),
@@ -216,6 +313,7 @@ export default function Home() {
     };
     setSpots((all) => editing?.id ? all.map((spot) => spot.id === editing.id ? next : spot) : [...all, next]);
     setEditing(null);
+    setEditingLinks([]);
     showNotice(editing?.id ? "スポットを更新しました" : "旅程に追加しました");
   }
 
@@ -317,7 +415,8 @@ export default function Home() {
         </div>
       </header>
 
-      <section id="top" className="hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(0,71,117,.58),rgba(0,112,170,.05) 66%),url(${photos.hero})` }}>
+      <section id="top" className="hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(0,71,117,.58),rgba(0,112,170,.05) 66%),url(${coverPhotos.hero})` }}>
+        <button className="photo-change hero-photo-change" onClick={() => openPhotoEditor({ kind: "hero", label: "トップ写真" }, coverPhotos.hero)}>✎ 写真を変更</button>
         <div className="hero-badge">OUR SUMMER TRIP · 2026</div>
         <div className="hero-inner">
           <p className="hero-kicker">名古屋・鳥羽・伊勢　2泊3日</p>
@@ -333,7 +432,7 @@ export default function Home() {
       </section>
 
       <section className="memory-ribbon" aria-label="旅のハイライト写真">
-        {[photos.ghibli, photos.beach, photos.shrine, photos.street].map((photo, index) => (
+        {[...coverPhotos.days, photos.street].map((photo, index) => (
           <figure key={photo}><img src={photo} alt="" /><figcaption>{["物語へ", "海ではしゃぐ", "神様の森", "おいしい寄り道"][index]}</figcaption></figure>
         ))}
       </section>
@@ -345,15 +444,18 @@ export default function Home() {
         </div>
         <div className="story-grid">
           {days.map((info, index) => (
-            <button key={info.label} className="story-card" onClick={() => { setDay(index); document.getElementById("plan")?.scrollIntoView(); }}>
-              <img src={[photos.ghibli, photos.beach, photos.shrine][index]} alt="" />
-              <span className="story-number">0{index + 1}</span>
-              <span className="story-overlay">
-                <small>{info.label} · {info.place}</small>
-                <strong>{info.theme}</strong>
-                <em>{info.weather}</em>
-              </span>
-            </button>
+            <article key={info.label} className="story-card">
+              <button className="story-open" onClick={() => { setDay(index); document.getElementById("plan")?.scrollIntoView(); }} aria-label={`${info.label}の旅程を見る`}>
+                <img src={coverPhotos.days[index]} alt="" />
+                <span className="story-number">0{index + 1}</span>
+                <span className="story-overlay">
+                  <small>{info.label} · {info.place}</small>
+                  <strong>{info.theme}</strong>
+                  <em>{info.weather}</em>
+                </span>
+              </button>
+              <button className="photo-change day-photo-change" onClick={() => openPhotoEditor({ kind: "day", dayIndex: index, label: `${info.label}の写真` }, coverPhotos.days[index])}>✎ 写真を変更</button>
+            </article>
           ))}
         </div>
       </section>
@@ -411,16 +513,21 @@ export default function Home() {
                         {spot.station && <span><small>駅</small>{spot.station}</span>}
                         {spot.walk && <span><small>徒歩</small>{spot.walk}</span>}
                       </div>}
+                      {!!spot.relatedLinks?.length && <div className="related-preview">
+                        <small>関連記事・ショップ情報</small>
+                        <div>{spot.relatedLinks.slice(0, 3).map((link) => <span key={link.id}>{link.type} · {link.title}</span>)}</div>
+                      </div>}
                     </div>
                   </button>
+                  <button className="photo-change spot-photo-change" onClick={() => openPhotoEditor({ kind: "spot", spotId: spot.id, label: `${spot.name}の写真` }, spot.image)}>✎ 写真を変更</button>
                   <div className="card-actions">
                     <a href={spot.mapUrl} target="_blank" rel="noreferrer">⌖ Googleマップ</a>
                     <a href={spot.officialUrl} target="_blank" rel="noreferrer">↗ 公式サイト</a>
-                    <button onClick={() => setEditing(spot)}>•••</button>
+                    <button onClick={() => beginSpotEdit(spot)}>✎ 編集</button>
                   </div>
                 </article>
               ))}
-              <button className="add-card" onClick={() => setEditing({ ...initialSpots[0], id: 0, day, name: "", time: "10:00", duration: "1h", area: "", description: "", tip: "", transport: "徒歩", category: "SPOT", image: photos.street, officialUrl: "#" })}>
+              <button className="add-card" onClick={() => beginSpotEdit({ ...initialSpots[0], id: 0, day, name: "", time: "10:00", duration: "1h", area: "", description: "", tip: "", transport: "徒歩", category: "SPOT", image: photos.street, officialUrl: "#", relatedLinks: [] })}>
                 <span>＋</span><strong>スポットを追加</strong><small>二人の「行きたい！」を旅程へ</small>
               </button>
             </div>
@@ -556,6 +663,7 @@ export default function Home() {
           <aside className="drawer" onClick={(event) => event.stopPropagation()}>
             <button className="close" onClick={() => setSelected(null)} aria-label="閉じる">×</button>
             <img src={selected.image} alt={selected.name} />
+            <button className="photo-change drawer-photo-change" onClick={() => openPhotoEditor({ kind: "spot", spotId: selected.id, label: `${selected.name}の写真` }, selected.image)}>✎ 写真を変更</button>
             <div className="drawer-content">
               <p className="eyebrow">{selected.category} · {selected.area}</p>
               <h2>{selected.name}</h2>
@@ -568,6 +676,7 @@ export default function Home() {
                 <div><dt>MEMO</dt><dd>{selected.tip}</dd></div>
               </dl>
               <div className="drawer-links"><a href={selected.mapUrl} target="_blank" rel="noreferrer">Googleマップで開く</a><a href={selected.officialUrl} target="_blank" rel="noreferrer">公式サイト ↗</a></div>
+              {!!selected.relatedLinks?.length && <div className="drawer-related"><h3>関連記事・ショップ情報</h3>{selected.relatedLinks.map((link) => <a key={link.id} href={link.url} target="_blank" rel="noreferrer"><span>{link.type}</span><strong>{link.title}</strong> ↗</a>)}</div>}
             </div>
           </aside>
         </div>
@@ -576,7 +685,8 @@ export default function Home() {
       {editing && (
         <div className="modal-backdrop">
           <form className="modal" action={saveSpot}>
-            <div className="modal-head"><div><p className="eyebrow">EDIT ITINERARY</p><h2>{editing.id ? "スポットを編集" : "スポットを追加"}</h2></div><button type="button" className="close" onClick={() => setEditing(null)} aria-label="閉じる">×</button></div>
+            <div className="modal-head"><div><p className="eyebrow">EDIT ITINERARY</p><h2>{editing.id ? "スポットを編集" : "スポットを追加"}</h2></div><button type="button" className="close" onClick={() => { setEditing(null); setEditingLinks([]); }} aria-label="閉じる">×</button></div>
+            <div className="edit-steps" aria-label="操作手順"><span className="active"><b>1</b>編集</span><span className="active"><b>2</b>追加</span><span><b>3</b>保存</span></div>
             <div className="form-grid">
               <label className="wide">スポット名<input name="name" required defaultValue={editing.name} /></label>
               <label>時刻<input name="time" type="time" defaultValue={editing.time} /></label>
@@ -592,18 +702,46 @@ export default function Home() {
               <label>徒歩時間<input name="walk" placeholder="例：徒歩8分" defaultValue={editing.walk} /></label>
               <label className="wide">乗換案内<input name="transfer" placeholder="ホーム・乗換・切符のメモ" defaultValue={editing.transfer} /></label>
               <label>おすすめメモ<input name="tip" defaultValue={editing.tip} /></label>
-              <label className="wide">写真URL<input name="image" defaultValue={editing.image} /></label>
+              <input name="image" type="hidden" value={editing.image} readOnly />
               <label className="wide">GoogleマップURL<input name="mapUrl" defaultValue={editing.mapUrl} /></label>
               <label className="wide">公式サイトURL<input name="officialUrl" defaultValue={editing.officialUrl} /></label>
               <label>緯度<input name="lat" type="number" step="any" defaultValue={editing.lat} /></label>
               <label>経度<input name="lng" type="number" step="any" defaultValue={editing.lng} /></label>
             </div>
+            <section className="related-editor">
+              <div className="related-editor-head"><div><small>RELATED LINKS</small><h3>関連記事・ショップ情報</h3><p>記事、ショップ、予約、SNSを何件でも追加できます。</p></div><button type="button" onClick={addRelatedLink}>＋ リンクを追加</button></div>
+              {editingLinks.length === 0 ? <div className="empty-related">まだリンクはありません。「リンクを追加」から登録できます。</div> : <div className="related-editor-list">
+                {editingLinks.map((link) => <div className="related-editor-row" key={link.id}>
+                  <select aria-label="リンクの種類" value={link.type} onChange={(event) => setEditingLinks((links) => links.map((item) => item.id === link.id ? { ...item, type: event.target.value as RelatedLink["type"] } : item))}><option>記事</option><option>ショップ</option><option>予約</option><option>SNS</option></select>
+                  <input aria-label="リンクのタイトル" placeholder="タイトル" value={link.title} onChange={(event) => setEditingLinks((links) => links.map((item) => item.id === link.id ? { ...item, title: event.target.value } : item))} />
+                  <input aria-label="リンクのURL" type="url" placeholder="https://..." value={link.url} onChange={(event) => setEditingLinks((links) => links.map((item) => item.id === link.id ? { ...item, url: event.target.value } : item))} />
+                  <button type="button" aria-label="リンクを削除" onClick={() => setEditingLinks((links) => links.filter((item) => item.id !== link.id))}>×</button>
+                </div>)}
+              </div>}
+            </section>
             <div className="modal-actions">
-              {editing.id !== 0 && <button type="button" className="danger" onClick={() => { setSpots(spots.filter((spot) => spot.id !== editing.id)); setEditing(null); showNotice("スポットを削除しました"); }}>削除</button>}
-              <button type="button" className="secondary" onClick={() => setEditing(null)}>キャンセル</button>
-              <button className="save" type="submit">旅程に保存</button>
+              {editing.id !== 0 && <button type="button" className="danger" onClick={() => { setSpots(spots.filter((spot) => spot.id !== editing.id)); setEditing(null); setEditingLinks([]); showNotice("スポットを削除しました"); }}>削除</button>}
+              <button type="button" className="secondary" onClick={() => { setEditing(null); setEditingLinks([]); }}>キャンセル</button>
+              <button className="save" type="submit">3 保存</button>
             </div>
           </form>
+        </div>
+      )}
+
+      {photoTarget && (
+        <div className="modal-backdrop">
+          <section className="photo-editor-modal" aria-labelledby="photo-editor-title">
+            <div className="modal-head"><div><p className="eyebrow">PHOTO EDITOR</p><h2 id="photo-editor-title">{photoTarget.label}</h2></div><button type="button" className="close" onClick={closePhotoEditor} aria-label="閉じる">×</button></div>
+            <div className="edit-steps" aria-label="操作手順"><span className="active"><b>1</b>編集</span><span className="active"><b>2</b>追加</span><span><b>3</b>保存</span></div>
+            <div className="photo-editor-preview"><img src={photoDraft} alt="変更後のプレビュー" /></div>
+            <div className="photo-add-options">
+              <label><span>URLを貼り付け</span><input type="url" placeholder="https://..." value={photoDraft.startsWith("data:") ? "" : photoDraft} onChange={(event) => setPhotoDraft(event.target.value)} /></label>
+              <span className="or">または</span>
+              <label className="device-photo-button">＋ 端末から選択<input type="file" accept="image/*" onChange={loadPhotoFromDevice} /></label>
+            </div>
+            <p className="photo-help">端末の写真は表示に適したサイズへ自動調整して保存します。</p>
+            <div className="modal-actions"><button type="button" className="secondary" onClick={closePhotoEditor}>キャンセル</button><button type="button" className="save" onClick={saveEditedPhoto}>3 保存</button></div>
+          </section>
         </div>
       )}
 

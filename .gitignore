@@ -30,6 +30,7 @@ yarn-error.log*
 .pnpm-debug.log*
 .dev-server*.log
 .vercel-preview*.log
+.current-*.pid
 
 # env files (can opt-in for committing if needed)
 .env*
