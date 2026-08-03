@@ -81,6 +81,7 @@ const initialSpots: Spot[] = [
 
 const initialNotebook = createInitialNotebook(tripTitle, photos);
 const initialCoverPhotos = { hero: photos.hero, days: [photos.ghibli, photos.beach, photos.shrine] };
+const initialCoverPhotoLinks = { hero: "", days: ["", "", ""] };
 
 export default function Home() {
   const [day, setDay] = useState(0);
@@ -98,6 +99,11 @@ export default function Home() {
   const [coverPhotosLoaded, setCoverPhotosLoaded] = useState(false);
   const [photoTarget, setPhotoTarget] = useState<PhotoTarget | null>(null);
   const [photoDraft, setPhotoDraft] = useState("");
+  const [photoOfficialUrl, setPhotoOfficialUrl] = useState("");
+  const [photoResolving, setPhotoResolving] = useState(false);
+  const [photoResolveError, setPhotoResolveError] = useState("");
+  const [coverPhotoLinks, setCoverPhotoLinks] = useState(initialCoverPhotoLinks);
+  const [coverPhotoLinksLoaded, setCoverPhotoLinksLoaded] = useState(false);
   const [editingLinks, setEditingLinks] = useState<RelatedLink[]>([]);
   const dragId = useRef<number | null>(null);
 
@@ -146,6 +152,19 @@ export default function Home() {
   useEffect(() => {
     if (coverPhotosLoaded) localStorage.setItem("odekake-cover-photos-v1", JSON.stringify(coverPhotos));
   }, [coverPhotos, coverPhotosLoaded]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem("odekake-cover-photo-links-v1");
+      if (saved) setCoverPhotoLinks(JSON.parse(saved));
+    } finally {
+      setCoverPhotoLinksLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (coverPhotoLinksLoaded) localStorage.setItem("odekake-cover-photo-links-v1", JSON.stringify(coverPhotoLinks));
+  }, [coverPhotoLinks, coverPhotoLinksLoaded]);
 
   const current = useMemo(() => spots.filter((spot) => spot.day === day), [spots, day]);
 
@@ -210,11 +229,41 @@ export default function Home() {
   function openPhotoEditor(target: PhotoTarget, currentPhoto: string) {
     setPhotoTarget(target);
     setPhotoDraft(currentPhoto);
+    setPhotoOfficialUrl(
+      target.kind === "hero"
+        ? coverPhotoLinks.hero
+        : target.kind === "day"
+          ? coverPhotoLinks.days[target.dayIndex] || ""
+          : spots.find((spot) => spot.id === target.spotId)?.officialUrl || "",
+    );
+    setPhotoResolveError("");
   }
 
   function closePhotoEditor() {
     setPhotoTarget(null);
     setPhotoDraft("");
+    setPhotoOfficialUrl("");
+    setPhotoResolveError("");
+  }
+
+  async function resolveOfficialPhoto() {
+    const url = photoOfficialUrl.trim();
+    if (!url) {
+      setPhotoResolveError("公式サイトのURLを入力してください");
+      return;
+    }
+    setPhotoResolving(true);
+    setPhotoResolveError("");
+    try {
+      const response = await fetch(`/api/site-image?url=${encodeURIComponent(url)}`);
+      const result = await response.json() as { imageUrl?: string; error?: string };
+      if (!response.ok || !result.imageUrl) throw new Error(result.error || "代表画像が見つかりませんでした");
+      setPhotoDraft(result.imageUrl);
+    } catch (error) {
+      setPhotoResolveError(error instanceof Error ? error.message : "画像を読み込めませんでした");
+    } finally {
+      setPhotoResolving(false);
+    }
   }
 
   function loadPhotoFromDevice(event: ChangeEvent<HTMLInputElement>) {
@@ -249,14 +298,19 @@ export default function Home() {
     }
     if (photoTarget.kind === "hero") {
       setCoverPhotos((currentPhotos) => ({ ...currentPhotos, hero: photoDraft }));
+      setCoverPhotoLinks((links) => ({ ...links, hero: photoOfficialUrl.trim() }));
     } else if (photoTarget.kind === "day") {
       setCoverPhotos((currentPhotos) => ({
         ...currentPhotos,
         days: currentPhotos.days.map((photo, index) => index === photoTarget.dayIndex ? photoDraft : photo),
       }));
+      setCoverPhotoLinks((links) => ({
+        ...links,
+        days: links.days.map((url, index) => index === photoTarget.dayIndex ? photoOfficialUrl.trim() : url),
+      }));
     } else {
-      setSpots((all) => all.map((spot) => spot.id === photoTarget.spotId ? { ...spot, image: photoDraft } : spot));
-      setSelected((spot) => spot?.id === photoTarget.spotId ? { ...spot, image: photoDraft } : spot);
+      setSpots((all) => all.map((spot) => spot.id === photoTarget.spotId ? { ...spot, image: photoDraft, officialUrl: photoOfficialUrl.trim() || spot.officialUrl } : spot));
+      setSelected((spot) => spot?.id === photoTarget.spotId ? { ...spot, image: photoDraft, officialUrl: photoOfficialUrl.trim() || spot.officialUrl } : spot);
     }
     closePhotoEditor();
     showNotice("写真を保存しました");
@@ -417,6 +471,7 @@ export default function Home() {
 
       <section id="top" className="hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(0,71,117,.58),rgba(0,112,170,.05) 66%),url(${coverPhotos.hero})` }}>
         <button className="photo-change hero-photo-change" onClick={() => openPhotoEditor({ kind: "hero", label: "トップ写真" }, coverPhotos.hero)}>✎ 写真を変更</button>
+        {coverPhotoLinks.hero && <a className="photo-official-link hero-official-link" href={coverPhotoLinks.hero} target="_blank" rel="noreferrer">↗ 公式サイト</a>}
         <div className="hero-badge">OUR SUMMER TRIP · 2026</div>
         <div className="hero-inner">
           <p className="hero-kicker">名古屋・鳥羽・伊勢　2泊3日</p>
@@ -455,6 +510,7 @@ export default function Home() {
                 </span>
               </button>
               <button className="photo-change day-photo-change" onClick={() => openPhotoEditor({ kind: "day", dayIndex: index, label: `${info.label}の写真` }, coverPhotos.days[index])}>✎ 写真を変更</button>
+              {coverPhotoLinks.days[index] && <a className="photo-official-link day-official-link" href={coverPhotoLinks.days[index]} target="_blank" rel="noreferrer">↗ 公式サイト</a>}
             </article>
           ))}
         </div>
@@ -735,11 +791,12 @@ export default function Home() {
             <div className="edit-steps" aria-label="操作手順"><span className="active"><b>1</b>編集</span><span className="active"><b>2</b>追加</span><span><b>3</b>保存</span></div>
             <div className="photo-editor-preview"><img src={photoDraft} alt="変更後のプレビュー" /></div>
             <div className="photo-add-options">
-              <label><span>URLを貼り付け</span><input type="url" placeholder="https://..." value={photoDraft.startsWith("data:") ? "" : photoDraft} onChange={(event) => setPhotoDraft(event.target.value)} /></label>
+              <label><span>公式サイトURL</span><input type="url" placeholder="https://公式サイト..." value={photoOfficialUrl} onChange={(event) => setPhotoOfficialUrl(event.target.value)} /><button type="button" className="resolve-photo-button" onClick={resolveOfficialPhoto} disabled={photoResolving}>{photoResolving ? "読み込み中…" : "公式サイトから画像を読み込む"}</button></label>
               <span className="or">または</span>
               <label className="device-photo-button">＋ 端末から選択<input type="file" accept="image/*" onChange={loadPhotoFromDevice} /></label>
             </div>
-            <p className="photo-help">端末の写真は表示に適したサイズへ自動調整して保存します。</p>
+            {photoResolveError && <p className="photo-error" role="alert">{photoResolveError}</p>}
+            <p className="photo-help">公式サイトの代表画像を表示し、保存後の「公式サイト」ボタンから元ページを開けます。端末の写真は表示に適したサイズへ自動調整します。</p>
             <div className="modal-actions"><button type="button" className="secondary" onClick={closePhotoEditor}>キャンセル</button><button type="button" className="save" onClick={saveEditedPhoto}>3 保存</button></div>
           </section>
         </div>
