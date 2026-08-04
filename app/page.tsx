@@ -25,6 +25,7 @@ type Spot = {
   station?: string;
   walk?: string;
   transfer?: string;
+  directionsUrl?: string;
   relatedLinks?: RelatedLink[];
 };
 
@@ -105,6 +106,8 @@ export default function Home() {
   const [coverPhotoLinks, setCoverPhotoLinks] = useState(initialCoverPhotoLinks);
   const [coverPhotoLinksLoaded, setCoverPhotoLinksLoaded] = useState(false);
   const [editingLinks, setEditingLinks] = useState<RelatedLink[]>([]);
+  const [routeSearching, setRouteSearching] = useState(false);
+  const editFormRef = useRef<HTMLFormElement | null>(null);
   const dragId = useRef<number | null>(null);
 
   useEffect(() => {
@@ -255,15 +258,19 @@ export default function Home() {
     setPhotoResolving(true);
     setPhotoResolveError("");
     try {
-      const response = await fetch(`/api/site-image?url=${encodeURIComponent(url)}`);
-      const result = await response.json() as { imageUrl?: string; error?: string };
-      if (!response.ok || !result.imageUrl) throw new Error(result.error || "代表画像が見つかりませんでした");
-      setPhotoDraft(result.imageUrl);
+      setPhotoDraft(await getOfficialImage(url));
     } catch (error) {
       setPhotoResolveError(error instanceof Error ? error.message : "画像を読み込めませんでした");
     } finally {
       setPhotoResolving(false);
     }
+  }
+
+  async function getOfficialImage(url: string) {
+    const response = await fetch(`/api/site-image?url=${encodeURIComponent(url)}`);
+    const result = await response.json() as { imageUrl?: string; error?: string };
+    if (!response.ok || !result.imageUrl) throw new Error(result.error || "代表画像が見つかりませんでした");
+    return result.imageUrl;
   }
 
   function loadPhotoFromDevice(event: ChangeEvent<HTMLInputElement>) {
@@ -325,6 +332,73 @@ export default function Home() {
     setEditingLinks((links) => [...links, { id: Date.now(), title: "", url: "", type: "記事" }]);
   }
 
+  function sortDaySpots(list: Spot[], targetDay = day) {
+    const sorted = list.filter((spot) => spot.day === targetDay).sort((a, b) => a.time.localeCompare(b.time));
+    let index = 0;
+    return list.map((spot) => spot.day === targetDay ? sorted[index++] : spot);
+  }
+
+  function sortCurrentDay() {
+    setSpots((all) => sortDaySpots(all));
+    showNotice("時刻順に並べ替えました");
+  }
+
+  function moveSpot(spotId: number, direction: -1 | 1) {
+    setSpots((all) => {
+      const onDay = all.filter((spot) => spot.day === day);
+      const from = onDay.findIndex((spot) => spot.id === spotId);
+      const to = from + direction;
+      if (from < 0 || to < 0 || to >= onDay.length) return all;
+      const moved = [...onDay];
+      [moved[from], moved[to]] = [moved[to], moved[from]];
+      let index = 0;
+      return all.map((spot) => spot.day === day ? moved[index++] : spot);
+    });
+  }
+
+  async function searchTransport() {
+    const form = editFormRef.current;
+    if (!form || !editing) return;
+    const data = new FormData(form);
+    const destination = [String(data.get("name") || ""), String(data.get("area") || "")].filter(Boolean).join(" ");
+    if (!destination.trim()) {
+      showNotice("先にスポット名を入力してください");
+      return;
+    }
+    const onDay = spots.filter((spot) => spot.day === day);
+    const editingIndex = onDay.findIndex((spot) => spot.id === editing.id);
+    const origin = editingIndex > 0 ? onDay[editingIndex - 1] : onDay[onDay.length - 1];
+    if (!origin || origin.id === editing.id) {
+      showNotice("先に出発地点となるスポットを登録してください");
+      return;
+    }
+    setRouteSearching(true);
+    try {
+      const mode = String(data.get("routeMode") || "transit");
+      const response = await fetch(`/api/route-search?originLat=${origin.lat}&originLng=${origin.lng}&origin=${encodeURIComponent(origin.name)}&destination=${encodeURIComponent(destination)}&mode=${mode}`);
+      const result = await response.json() as { transport?: string; travelTime?: string; distance?: string; route?: string; station?: string; walk?: string; directionsUrl?: string; lat?: number; lng?: number; error?: string };
+      if (!response.ok) throw new Error(result.error || "交通手段を検索できませんでした");
+      const setValue = (name: string, value?: string | number) => {
+        const field = form.elements.namedItem(name) as HTMLInputElement | null;
+        if (field && value !== undefined) field.value = String(value);
+      };
+      setValue("transport", result.transport);
+      setValue("travelTime", result.travelTime);
+      setValue("distance", result.distance);
+      setValue("route", result.route);
+      setValue("station", result.station);
+      setValue("walk", result.walk);
+      setValue("directionsUrl", result.directionsUrl);
+      setValue("lat", result.lat);
+      setValue("lng", result.lng);
+      showNotice("交通情報を自動入力しました");
+    } catch (error) {
+      showNotice(error instanceof Error ? error.message : "交通手段を検索できませんでした");
+    } finally {
+      setRouteSearching(false);
+    }
+  }
+
   function showCurrentLocation() {
     if (!navigator.geolocation) {
       showNotice("現在地を取得できない端末です");
@@ -337,9 +411,19 @@ export default function Home() {
     );
   }
 
-  function saveSpot(form: FormData) {
+  async function saveSpot(form: FormData) {
     const base = editing ?? current[0] ?? initialSpots[0];
     const name = String(form.get("name") || "新しいスポット");
+    const officialUrl = String(form.get("officialUrl") || "#");
+    let image = String(form.get("image") || photos.street);
+    let officialPhotoFailed = false;
+    if (officialUrl !== "#" && (!editing?.id || officialUrl !== editing.officialUrl)) {
+      try {
+        image = await getOfficialImage(officialUrl);
+      } catch {
+        officialPhotoFailed = true;
+      }
+    }
     const next: Spot = {
       ...base,
       id: editing?.id || Date.now(),
@@ -357,18 +441,19 @@ export default function Home() {
       station: String(form.get("station") || ""),
       walk: String(form.get("walk") || ""),
       transfer: String(form.get("transfer") || ""),
+      directionsUrl: String(form.get("directionsUrl") || ""),
       relatedLinks: editingLinks.filter((link) => link.title.trim() && link.url.trim()),
       category: String(form.get("category") || "SPOT"),
-      image: String(form.get("image") || photos.street),
+      image,
       mapUrl: String(form.get("mapUrl") || `https://maps.google.com/?q=${encodeURIComponent(name)}`),
-      officialUrl: String(form.get("officialUrl") || "#"),
+      officialUrl,
       lat: Number(form.get("lat")) || base.lat,
       lng: Number(form.get("lng")) || base.lng,
     };
-    setSpots((all) => editing?.id ? all.map((spot) => spot.id === editing.id ? next : spot) : [...all, next]);
+    setSpots((all) => sortDaySpots(editing?.id ? all.map((spot) => spot.id === editing.id ? next : spot) : [...all, next]));
     setEditing(null);
     setEditingLinks([]);
-    showNotice(editing?.id ? "スポットを更新しました" : "旅程に追加しました");
+    showNotice(officialPhotoFailed ? "保存しました。公式写真は取得できなかったため、写真変更から端末画像を選べます" : editing?.id ? "スポットを更新しました" : "旅程に追加しました");
   }
 
   function reorder(targetId: number) {
@@ -541,6 +626,7 @@ export default function Home() {
           </div>
           <div className="weather-card"><span>{days[day].weather.split(" ")[0]}</span><strong>{days[day].weather.split(" ")[1]}</strong><small>降水 10%</small></div>
         </div>
+        {mode !== "map" && <div className="timeline-tools"><span>カードをドラッグ、または矢印で並べ替え</span><button onClick={sortCurrentDay}>↕ 時刻順に自動整列</button></div>}
 
         <div className={`planner ${mode}`}>
           {mode !== "map" && (
@@ -579,6 +665,9 @@ export default function Home() {
                   <div className="card-actions">
                     <a href={spot.mapUrl} target="_blank" rel="noreferrer">⌖ Googleマップ</a>
                     <a href={spot.officialUrl} target="_blank" rel="noreferrer">↗ 公式サイト</a>
+                    {spot.directionsUrl && <a href={spot.directionsUrl} target="_blank" rel="noreferrer">⇢ 乗換案内</a>}
+                    <button className="reorder-button" onClick={() => moveSpot(spot.id, -1)} disabled={index === 0} aria-label={`${spot.name}を上へ移動`}>↑</button>
+                    <button className="reorder-button" onClick={() => moveSpot(spot.id, 1)} disabled={index === current.length - 1} aria-label={`${spot.name}を下へ移動`}>↓</button>
                     <button onClick={() => beginSpotEdit(spot)}>✎ 編集</button>
                   </div>
                 </article>
@@ -740,7 +829,7 @@ export default function Home() {
 
       {editing && (
         <div className="modal-backdrop">
-          <form className="modal" action={saveSpot}>
+          <form className="modal" action={saveSpot} ref={editFormRef}>
             <div className="modal-head"><div><p className="eyebrow">EDIT ITINERARY</p><h2>{editing.id ? "スポットを編集" : "スポットを追加"}</h2></div><button type="button" className="close" onClick={() => { setEditing(null); setEditingLinks([]); }} aria-label="閉じる">×</button></div>
             <div className="edit-steps" aria-label="操作手順"><span className="active"><b>1</b>編集</span><span className="active"><b>2</b>追加</span><span><b>3</b>保存</span></div>
             <div className="form-grid">
@@ -750,6 +839,11 @@ export default function Home() {
               <label>エリア<input name="area" defaultValue={editing.area} /></label>
               <label>カテゴリー<input name="category" defaultValue={editing.category} /></label>
               <label className="wide">説明<textarea name="description" defaultValue={editing.description} /></label>
+              <section className="transport-search wide">
+                <div><strong>交通手段を自動入力</strong><small>ひとつ前のスポットから距離・時間の目安を検索します。地点検索: OpenStreetMap</small></div>
+                <select name="routeMode" defaultValue="transit" aria-label="移動方法"><option value="transit">電車・バス</option><option value="walk">徒歩</option><option value="car">車</option><option value="bicycle">自転車</option></select>
+                <button type="button" onClick={searchTransport} disabled={routeSearching}>{routeSearching ? "検索中…" : "⌕ 検索して自動入力"}</button>
+              </section>
               <label>移動手段<input name="transport" defaultValue={editing.transport} /></label>
               <label>移動時間<input name="travelTime" placeholder="例：40分" defaultValue={editing.travelTime} /></label>
               <label>移動距離<input name="distance" placeholder="例：18km" defaultValue={editing.distance} /></label>
@@ -757,10 +851,11 @@ export default function Home() {
               <label>駅名<input name="station" placeholder="出発駅 → 到着駅" defaultValue={editing.station} /></label>
               <label>徒歩時間<input name="walk" placeholder="例：徒歩8分" defaultValue={editing.walk} /></label>
               <label className="wide">乗換案内<input name="transfer" placeholder="ホーム・乗換・切符のメモ" defaultValue={editing.transfer} /></label>
+              <label className="wide">乗換案内URL<input name="directionsUrl" placeholder="交通検索で自動入力されます" defaultValue={editing.directionsUrl} /></label>
               <label>おすすめメモ<input name="tip" defaultValue={editing.tip} /></label>
               <input name="image" type="hidden" value={editing.image} readOnly />
               <label className="wide">GoogleマップURL<input name="mapUrl" defaultValue={editing.mapUrl} /></label>
-              <label className="wide">公式サイトURL<input name="officialUrl" defaultValue={editing.officialUrl} /></label>
+              <label className="wide">公式サイトURL<input name="officialUrl" defaultValue={editing.officialUrl} /><small className="field-help">新しいURLを保存すると、公式サイトの代表写真も自動で反映します。</small></label>
               <label>緯度<input name="lat" type="number" step="any" defaultValue={editing.lat} /></label>
               <label>経度<input name="lng" type="number" step="any" defaultValue={editing.lng} /></label>
             </div>
