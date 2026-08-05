@@ -41,6 +41,22 @@ type PhotoTarget =
   | { kind: "day"; dayIndex: number; label: string }
   | { kind: "spot"; spotId: number; label: string };
 
+type SharedTripPayload = {
+  spots: Spot[];
+  notebook: NotebookData;
+  coverPhotos: { hero: string; days: string[] };
+  coverPhotoLinks: { hero: string; days: string[] };
+};
+
+type SharedTripResponse = {
+  id: string;
+  key?: string;
+  data: SharedTripPayload;
+  version: number;
+  updatedAt?: string;
+  error?: string;
+};
+
 const tripTitle = "ジブリも海水浴も神様も！子どもに戻る夏！";
 const tripSubtitle = "一緒にワクワクしようね♪仲良く盛り上がる二人の夏休み";
 
@@ -109,6 +125,12 @@ export default function Home() {
   const [routeSearching, setRouteSearching] = useState(false);
   const editFormRef = useRef<HTMLFormElement | null>(null);
   const dragId = useRef<number | null>(null);
+  const sharedReadyRef = useRef(false);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [shareId, setShareId] = useState("");
+  const [shareKey, setShareKey] = useState("");
+  const [shareStatus, setShareStatus] = useState<"local" | "loading" | "saving" | "saved" | "error">("local");
+  const [shareError, setShareError] = useState("");
 
   useEffect(() => {
     try {
@@ -169,6 +191,69 @@ export default function Home() {
     if (coverPhotoLinksLoaded) localStorage.setItem("odekake-cover-photo-links-v1", JSON.stringify(coverPhotoLinks));
   }, [coverPhotoLinks, coverPhotoLinksLoaded]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("trip") || "";
+    const key = params.get("key") || "";
+    if (!id || !key) return;
+    const timer = setTimeout(() => {
+      setShareStatus("loading");
+      setShareId(id);
+      setShareKey(key);
+      fetch(`/api/shared-trip?id=${encodeURIComponent(id)}&key=${encodeURIComponent(key)}`)
+      .then(async (response) => {
+        const result = await response.json() as SharedTripResponse;
+        if (!response.ok) throw new Error(result.error || "共有旅行を読み込めませんでした");
+        const backupKey = "odekake-device-backup-v1";
+        if (!localStorage.getItem(backupKey)) {
+          localStorage.setItem(backupKey, JSON.stringify({
+            savedAt: new Date().toISOString(),
+            spots: localStorage.getItem("odekake-biyori-summer-album-v3"),
+            notebook: localStorage.getItem("odekake-personal-notebook-v1"),
+            coverPhotos: localStorage.getItem("odekake-cover-photos-v1"),
+            coverPhotoLinks: localStorage.getItem("odekake-cover-photo-links-v1"),
+          }));
+        }
+        setSpots(result.data.spots);
+        setNotebook(result.data.notebook);
+        setCoverPhotos(result.data.coverPhotos);
+        setCoverPhotoLinks(result.data.coverPhotoLinks);
+        setShareStatus("saved");
+        setTimeout(() => { sharedReadyRef.current = true; }, 0);
+      })
+      .catch((error) => {
+        setShareStatus("error");
+        setShareError(error instanceof Error ? error.message : "共有旅行を読み込めませんでした");
+      });
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!shareId || !shareKey || !sharedReadyRef.current || !loaded || !notebookLoaded || !coverPhotosLoaded || !coverPhotoLinksLoaded) return;
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = setTimeout(async () => {
+      setShareStatus("saving");
+      try {
+        const response = await fetch("/api/shared-trip", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id: shareId, key: shareKey, data: { spots, notebook, coverPhotos, coverPhotoLinks } }),
+        });
+        const result = await response.json() as SharedTripResponse;
+        if (!response.ok) throw new Error(result.error || "共有データを保存できませんでした");
+        setShareStatus("saved");
+        setShareError("");
+      } catch (error) {
+        setShareStatus("error");
+        setShareError(error instanceof Error ? error.message : "共有データを保存できませんでした");
+      }
+    }, 1200);
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+    };
+  }, [shareId, shareKey, spots, notebook, coverPhotos, coverPhotoLinks, loaded, notebookLoaded, coverPhotosLoaded, coverPhotoLinksLoaded]);
+
   const current = useMemo(() => spots.filter((spot) => spot.day === day), [spots, day]);
 
   useEffect(() => {
@@ -227,6 +312,64 @@ export default function Home() {
   function showNotice(message: string) {
     setNotice(message);
     setTimeout(() => setNotice(""), 2200);
+  }
+
+  function sharedUrl(id = shareId, key = shareKey) {
+    return `${window.location.origin}${window.location.pathname}?trip=${encodeURIComponent(id)}&key=${encodeURIComponent(key)}`;
+  }
+
+  async function startSharing() {
+    if (shareId && shareKey) {
+      await navigator.clipboard.writeText(sharedUrl());
+      showNotice("共同編集リンクをコピーしました");
+      return;
+    }
+    setShareStatus("saving");
+    setShareError("");
+    try {
+      const response = await fetch("/api/shared-trip", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ data: { spots, notebook, coverPhotos, coverPhotoLinks } }),
+      });
+      const result = await response.json() as SharedTripResponse;
+      if (!response.ok || !result.key) throw new Error(result.error || "共有を開始できませんでした");
+      setShareId(result.id);
+      setShareKey(result.key);
+      setSpots(result.data.spots);
+      setNotebook(result.data.notebook);
+      setCoverPhotos(result.data.coverPhotos);
+      setCoverPhotoLinks(result.data.coverPhotoLinks);
+      setShareStatus("saved");
+      sharedReadyRef.current = true;
+      window.history.replaceState({}, "", sharedUrl(result.id, result.key));
+      await navigator.clipboard.writeText(sharedUrl(result.id, result.key));
+      showNotice("共有を開始し、リンクをコピーしました");
+    } catch (error) {
+      setShareStatus("error");
+      setShareError(error instanceof Error ? error.message : "共有を開始できませんでした");
+    }
+  }
+
+  async function reloadSharedTrip() {
+    if (!shareId || !shareKey) return;
+    setShareStatus("loading");
+    try {
+      const response = await fetch(`/api/shared-trip?id=${encodeURIComponent(shareId)}&key=${encodeURIComponent(shareKey)}`, { cache: "no-store" });
+      const result = await response.json() as SharedTripResponse;
+      if (!response.ok) throw new Error(result.error || "最新データを読み込めませんでした");
+      sharedReadyRef.current = false;
+      setSpots(result.data.spots);
+      setNotebook(result.data.notebook);
+      setCoverPhotos(result.data.coverPhotos);
+      setCoverPhotoLinks(result.data.coverPhotoLinks);
+      setShareStatus("saved");
+      setTimeout(() => { sharedReadyRef.current = true; }, 0);
+      showNotice("旅行相手の最新編集を読み込みました");
+    } catch (error) {
+      setShareStatus("error");
+      setShareError(error instanceof Error ? error.message : "最新データを読み込めませんでした");
+    }
   }
 
   function openPhotoEditor(target: PhotoTarget, currentPhoto: string) {
@@ -548,11 +691,22 @@ export default function Home() {
         </a>
         <div className="header-actions">
           <a className="notebook-link" href="#notebook">旅ノート</a>
-          <span className="saved">● 保存済み</span>
+          <span className={`saved ${shareStatus === "error" ? "save-error" : ""}`}>
+            {shareStatus === "loading" ? "● 読込中" : shareStatus === "saving" ? "● 保存中" : shareStatus === "error" ? "● 要確認" : shareId ? "● 共有保存済み" : "● 端末に保存済み"}
+          </span>
+          <button className="share-button" onClick={startSharing}>{shareId ? "リンクをコピー" : "ふたりで共有"}</button>
           <button className="round-button" onClick={() => window.print()} aria-label="旅のしおりを印刷">↗</button>
           <button className="avatar" aria-label="旅行メンバー">2</button>
         </div>
       </header>
+
+      {shareId && (
+        <aside className="share-strip" aria-label="共同編集の状態">
+          <span><b>♥ ふたりで共同編集中</b><small>編集と写真はクラウドへ自動保存されます</small></span>
+          <div><button onClick={reloadSharedTrip}>最新を読み込む</button><button onClick={startSharing}>共有リンクをコピー</button></div>
+        </aside>
+      )}
+      {shareError && <div className="share-error" role="alert">{shareError}<button onClick={() => setShareError("")}>閉じる</button></div>}
 
       <section id="top" className="hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(0,71,117,.58),rgba(0,112,170,.05) 66%),url(${coverPhotos.hero})` }}>
         <button className="photo-change hero-photo-change" onClick={() => openPhotoEditor({ kind: "hero", label: "トップ写真" }, coverPhotos.hero)}>✎ 写真を変更</button>
