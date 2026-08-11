@@ -35,10 +35,10 @@ function ensureSchema() {
             updated_at timestamptz not null default now()
           )
         `;
-        // This table is used only through our server-side API. Keep Supabase's
-        // browser-facing anon/authenticated roles completely locked out.
+        // This table is used only through our server-side API. With RLS on and
+        // no public policies, Supabase's browser-facing roles cannot read or
+        // mutate any row while the database owner connection still can.
         await sql`alter table public.shared_trips enable row level security`;
-        await sql`revoke all privileges on table public.shared_trips from anon, authenticated`;
       } finally {
         await sql.end();
       }
