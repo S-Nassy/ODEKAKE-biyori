@@ -26,7 +26,7 @@ function ensureSchema() {
       const sql = database();
       try {
         await sql`
-          create table if not exists shared_trips (
+          create table if not exists public.shared_trips (
             id text primary key,
             edit_token_hash text not null,
             data jsonb not null,
@@ -35,6 +35,10 @@ function ensureSchema() {
             updated_at timestamptz not null default now()
           )
         `;
+        // This table is used only through our server-side API. Keep Supabase's
+        // browser-facing anon/authenticated roles completely locked out.
+        await sql`alter table public.shared_trips enable row level security`;
+        await sql`revoke all privileges on table public.shared_trips from anon, authenticated`;
       } finally {
         await sql.end();
       }
